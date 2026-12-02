@@ -116,12 +116,44 @@ async function run() {
      const ridersCollection = db.collection('riders');
 
 
+
+     // middle admin before allowing admin activity 
+     // must be used after verifFBtoken middleware
+     const verifyAdmin = async(req, res, next) =>{
+      const email = req.decoded_email;
+      const query = {email};
+      const user = await userCollection.findOne(query);
+
+      if (!user || user.role !== 'admin'){
+          return res.status(403).send({message: 'forbidden acess'})
+      }
+
+       next();
+       
+     }
+
    // users related apis
-   app.get('/users', verifyFBToken, async(req, res)=>{
-      const cursor = userCollection.find();
-      const result = await cursor.toArray();
-      res.send(result);
-   })
+   app.get('/users', verifyFBToken, async (req, res) => {
+    try {
+        const searchText = req.query.searchText;
+        const query = {};
+
+        if (searchText) {
+            query.$or = [
+                { displayName: { $regex: searchText, $options: 'i' } },
+                { email: { $regex: searchText, $options: 'i' } },
+            ];
+        }
+
+        const cursor = userCollection.find(query).sort({ createdAt: -1 }).limit(5);
+        const result = await cursor.toArray();
+        res.send(result);
+    } catch (error) {
+        console.error(error);
+        res.status(500).send({ message: 'Failed to load users' });
+    }
+});
+
 
   app.get('/users/:id', async(req, res) =>{
 
@@ -148,7 +180,7 @@ app.post('/users', async (req, res) => {
     res.send(result);
 });
 
-app.patch('/users/:id', async (req,res) =>{
+app.patch('/users/:id/role', verifyFBToken,verifyAdmin, async (req,res) =>{
     const id = req.params.id;
     const roleInfo = req.body;
     const query = { _id: new ObjectId(id) }
@@ -165,9 +197,13 @@ app.patch('/users/:id', async (req,res) =>{
 
     app.get('/parcels', async (req, res) => {
     const query = {};
-    const { email } = req.query;
+    const { email, deliveryStatus } = req.query;
     if (email) {
         query.senderEmail = email;
+
+        if (deliveryStatus){
+          query.deliveryStatus = deliveryStatus
+        }
     }
     const options = { sort: { createdAt: -1 } };
 
@@ -203,6 +239,34 @@ app.patch('/users/:id', async (req,res) =>{
 
     })
 
+    app.patch('/parcels/:id', async (req, res) => {
+  const { riderid, riderName, riderEmail } = req.body;
+  const id = req.params.id;
+  const query = { _id: new ObjectId(id) };
+
+  const updateDoc = {
+    $set: {
+      deliveryStatus: 'driver-assigned',
+      riderid: riderid,
+      riderName: riderName,
+      riderEmail: riderEmail
+    }
+  };
+
+  const result = await parcelsCollection.updateOne(query, updateDoc);
+
+  // rider update information
+  const riderQuery = { _id: new ObjectId(riderid) };
+  const riderUpdatedDoc = {
+    $set: {
+      workStatus: 'in_delivery'
+    }
+  };
+
+  const riderResult = await ridersCollection.updateOne(riderQuery, riderUpdatedDoc);
+
+  res.send({ result, riderResult });
+});
     //Payment realated apis
 
     app.post('/payment-checkout-session' , async(req, res) =>{
@@ -301,6 +365,7 @@ app.patch('/users/:id', async (req,res) =>{
         const update ={
           $set: {
             paymentStatus : 'paid',
+            deliveryStatus: 'pending-pickup',
             trackingId:  trackingId
           }
         }
@@ -359,16 +424,30 @@ app.patch('/users/:id', async (req,res) =>{
       res.send(result);
     })
 
-    // Riders realated apis
+    //Riders realated apis
+
     app.get('/riders', async( req, res)=>{
-      const query = { }
-      if (req.query.status) {
-        query.status= req.query.status;
+      const {status, district, workStatus} = req.query;
+      const query = {}
+      // if (status) {
+      //   query.status= status;
+      if(req.query.status){
+        query.status = req.query.status;
+
+      }
+      if (district){
+        query.district = district
+      }
+      if(workStatus){
+        query.workStatus = workStatus
       }
        const cursor = ridersCollection.find(query)
        const result = await cursor.toArray();
+       console.log('riders query:', query, 'count:', result.length);
        res.send(result);
+       
     })
+
 
     app.post('/riders', async (req, res) =>{
       const rider = req.body ;
@@ -379,14 +458,16 @@ app.patch('/users/:id', async (req,res) =>{
       res.send(result);
     })
 
-  app.patch('/riders/:id', verifyFBToken, async (req, res) => {
+  app.patch('/riders/:id', verifyFBToken, verifyAdmin, async (req, res) => {
     const status = req.body.status;
     const id = req.params.id;
     const query = { _id: new ObjectId(id) };
     
     const updateDoc = {
         $set: {
-            status: status
+            status: status,
+            workStatus: 'available'
+
         }
     };
 
